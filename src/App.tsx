@@ -1,7 +1,7 @@
-import { useMemo, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import { buildSvgBadge, computeCostUsd, estimateTokens, exportMarkdownReport, parseImportedCases, scoreOutput, summarizeModel } from './bench';
 import { DEFAULT_CASES, DEFAULT_MODELS, runDemoBenchmark } from './demoData';
-import type { CaseResult, TestCase } from './types';
+import type { CaseResult, ModelConfig, TestCase } from './types';
 
 const HISTORY_KEY = 'specbench_history_v1';
 
@@ -43,6 +43,46 @@ export function App() {
   const [newCaseName, setNewCaseName] = useState('');
   const [newCasePrompt, setNewCasePrompt] = useState('');
   const [newCaseExpected, setNewCaseExpected] = useState('');
+  const [newCaseSchema, setNewCaseSchema] = useState('');
+  const [sharing, setSharing] = useState(false);
+
+  useEffect(() => {
+    const shareSlug = new URLSearchParams(window.location.search).get('share');
+    if (!shareSlug) return;
+    let cancelled = false;
+    setStatus(`Loading shared snapshot ${shareSlug}…`);
+    void fetch(`/api/runs/${encodeURIComponent(shareSlug)}`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as {
+          slug: string;
+          title: string;
+          createdAt: string;
+          payload?: { models?: ModelConfig[]; cases?: TestCase[]; results?: CaseResult[] };
+        };
+      })
+      .then((data) => {
+        if (cancelled || !data.payload) return;
+        if (Array.isArray(data.payload.models) && data.payload.models.length > 0) {
+          setModels(data.payload.models);
+        }
+        if (Array.isArray(data.payload.cases) && data.payload.cases.length > 0) {
+          setCases(data.payload.cases);
+        }
+        if (Array.isArray(data.payload.results)) {
+          setResults(data.payload.results);
+        }
+        setStatus(`Loaded shared snapshot "${data.title}" (${data.slug})`);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setStatus(`Could not load share "${shareSlug}": ${err instanceof Error ? err.message : 'error'}`);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const summaries = useMemo(
     () => models.map((m) => summarizeModel(m, results)),
@@ -191,18 +231,55 @@ export function App() {
 
   function handleAddCase() {
     if (!newCaseName.trim() || !newCasePrompt.trim()) return;
+    const schemaTrimmed = newCaseSchema.trim();
+    if (schemaTrimmed) {
+      try {
+        JSON.parse(schemaTrimmed);
+      } catch {
+        setStatus('Invalid JSON Schema syntax in custom eval case');
+        return;
+      }
+    }
     const tc: TestCase = {
       id: `tc-${Date.now()}`,
       name: newCaseName.trim(),
       prompt: newCasePrompt.trim(),
       expectedContains: newCaseExpected.split(',').map((s) => s.trim()).filter(Boolean),
       requireJson: true,
+      ...(schemaTrimmed ? { jsonSchema: schemaTrimmed } : {}),
     };
     setCases((prev) => [...prev, tc]);
     setNewCaseName('');
     setNewCasePrompt('');
     setNewCaseExpected('');
+    setNewCaseSchema('');
     setStatus(`Added test case: ${tc.name}`);
+  }
+
+  async function handleShareReport() {
+    setSharing(true);
+    try {
+      const res = await fetch('/api/runs/share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: `SpecBench (${cases.length} cases)`,
+          payload: { models, cases, results, summaries },
+        }),
+      });
+      const data = (await res.json()) as { slug?: string; url?: string; error?: string };
+      if (!res.ok || !data.url) {
+        throw new Error(data.error ?? `HTTP ${res.status}`);
+      }
+      const fullUrl = `${window.location.origin}${data.url}`;
+      await navigator.clipboard?.writeText(fullUrl).catch(() => undefined);
+      window.history.replaceState(null, '', data.url);
+      setStatus(`Shared link copied: ${fullUrl}`);
+    } catch (err) {
+      setStatus(`Share failed: ${err instanceof Error ? err.message : 'network_error'}`);
+    } finally {
+      setSharing(false);
+    }
   }
 
   async function handleCopyMarkdown() {
@@ -227,7 +304,10 @@ export function App() {
             <input type="file" accept=".json,.csv,application/json,text/csv" onChange={handleImportFile} style={{ display: 'none' }} />
           </label>
           <button className="btn" onClick={handleDownloadBadge}>Export SVG Badge</button>
-          <button className="btn" onClick={handleCopyMarkdown}>Copy Markdown Report</button>
+          <button className="btn" onClick={() => void handleCopyMarkdown()}>Copy Markdown Report</button>
+          <button className="btn" disabled={sharing} onClick={() => void handleShareReport()}>
+            {sharing ? 'Sharing…' : 'Share Report Link'}
+          </button>
           <button className="btn btn-primary" onClick={handleRunDemo}>Re-run Demo Suite</button>
         </div>
       </header>
@@ -332,6 +412,14 @@ export function App() {
           <label className="field">
             Prompt
             <input placeholder="Return JSON with..." value={newCasePrompt} onChange={(e) => setNewCasePrompt(e.target.value)} />
+          </label>
+          <label className="field">
+            JSON Schema (optional)
+            <input
+              placeholder='{"type":"object","required":["status"]}'
+              value={newCaseSchema}
+              onChange={(e) => setNewCaseSchema(e.target.value)}
+            />
           </label>
           <div style={{ display: 'flex', alignItems: 'flex-end' }}>
             <button className="btn" style={{ width: '100%' }} onClick={handleAddCase}>+ Add Case</button>

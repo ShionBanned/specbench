@@ -1,11 +1,22 @@
 import { ALLOWED_LLM_HOSTS, jsonResponse, validateProxyEndpoint } from './security';
 
+interface D1PreparedStatementLike {
+  bind(...values: unknown[]): D1PreparedStatementLike;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  run(): Promise<{ success: boolean }>;
+}
+
+interface D1DatabaseLike {
+  prepare(query: string): D1PreparedStatementLike;
+}
+
 interface FetcherLike {
   fetch(request: Request): Promise<Response>;
 }
 
 interface Env {
   ASSETS?: FetcherLike;
+  DB?: D1DatabaseLike;
 }
 
 interface ProxyChatBody {
@@ -14,6 +25,19 @@ interface ProxyChatBody {
   messages?: unknown[];
   temperature?: number;
   max_tokens?: number;
+}
+
+const SLUG_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+const MAX_SHARE_BYTES = 150 * 1024;
+
+function generateSlug(length = 8): string {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  let slug = '';
+  for (const b of bytes) {
+    slug += SLUG_ALPHABET[b % SLUG_ALPHABET.length];
+  }
+  return slug;
 }
 
 export default {
@@ -30,7 +54,61 @@ export default {
         ok: true,
         service: 'specbench',
         proxyEnabled: true,
+        dbBound: Boolean(env.DB),
         allowlistedHosts: [...ALLOWED_LLM_HOSTS],
+      });
+    }
+
+    if (pathname === '/api/runs/share' && request.method === 'POST') {
+      if (!env.DB) return jsonResponse({ error: 'd1_not_bound' }, 503);
+      const raw = await request.text();
+      if (new TextEncoder().encode(raw).length > MAX_SHARE_BYTES) {
+        return jsonResponse({ error: 'payload_too_large' }, 413);
+      }
+      let body: { title?: string; payload?: unknown };
+      try {
+        body = JSON.parse(raw) as { title?: string; payload?: unknown };
+      } catch {
+        return jsonResponse({ error: 'invalid_json' }, 400);
+      }
+      if (!body.payload || typeof body.payload !== 'object') {
+        return jsonResponse({ error: 'payload_required' }, 400);
+      }
+      const title = String(body.title ?? 'SpecBench Snapshot').trim().slice(0, 120) || 'SpecBench Snapshot';
+      const payloadJson = JSON.stringify(body.payload);
+      const createdAt = new Date().toISOString();
+      const slug = generateSlug(8);
+
+      await env.DB.prepare(
+        'INSERT INTO shared_runs (slug, title, payload_json, created_at) VALUES (?1, ?2, ?3, ?4)'
+      )
+        .bind(slug, title, payloadJson, createdAt)
+        .run();
+
+      return jsonResponse({ slug, url: `/?share=${slug}`, createdAt }, 201);
+    }
+
+    const shareMatch = pathname.match(/^\/api\/runs\/([a-zA-Z0-9]{6,16})$/);
+    if (shareMatch && request.method === 'GET') {
+      if (!env.DB) return jsonResponse({ error: 'd1_not_bound' }, 503);
+      const row = await env.DB.prepare(
+        'SELECT slug, title, payload_json, created_at FROM shared_runs WHERE slug = ?1'
+      )
+        .bind(shareMatch[1])
+        .first<{ slug: string; title: string; payload_json: string; created_at: string }>();
+
+      if (!row) return jsonResponse({ error: 'share_not_found' }, 404);
+      let payload: unknown = null;
+      try {
+        payload = JSON.parse(row.payload_json);
+      } catch {
+        return jsonResponse({ error: 'corrupt_snapshot' }, 500);
+      }
+      return jsonResponse({
+        slug: row.slug,
+        title: row.title,
+        payload,
+        createdAt: row.created_at,
       });
     }
 

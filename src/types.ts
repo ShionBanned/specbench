@@ -4,6 +4,7 @@ export interface TestCase {
   prompt: string;
   expectedContains: string[];
   requireJson: boolean;
+  jsonSchema?: string;
 }
 
 export interface ModelConfig {

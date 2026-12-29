@@ -1,3 +1,4 @@
+import { validateJsonSchema, type SimpleJsonSchema } from './schema';
 import type { CaseResult, ModelConfig, ModelSummary, TestCase } from './types';
 
 export function percentile(values: number[], p: number): number {
@@ -43,7 +44,25 @@ export function scoreOutput(tc: TestCase, output: string): { jsonValid: boolean;
   if (tc.requireJson && !jsonValid) {
     accuracyScore = Math.round(accuracyScore * 0.5);
   }
-  const passed = accuracyScore >= 80 && (!tc.requireJson || jsonValid);
+  let schemaValid = true;
+  if (tc.jsonSchema && tc.jsonSchema.trim()) {
+    if (!jsonValid) {
+      schemaValid = false;
+    } else {
+      try {
+        const cleaned = output.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+        const parsedOutput = JSON.parse(cleaned) as unknown;
+        const schemaObj = JSON.parse(tc.jsonSchema) as SimpleJsonSchema;
+        schemaValid = validateJsonSchema(parsedOutput, schemaObj).valid;
+      } catch {
+        schemaValid = false;
+      }
+    }
+    if (!schemaValid) {
+      accuracyScore = Math.round(accuracyScore * 0.5);
+    }
+  }
+  const passed = accuracyScore >= 80 && (!tc.requireJson || jsonValid) && schemaValid;
   return { jsonValid, accuracyScore, passed };
 }
 

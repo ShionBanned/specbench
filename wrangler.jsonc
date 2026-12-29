@@ -7,5 +7,13 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "specbench-db",
+      "database_id": "3805df40-3b7e-4aef-aa15-6f09346a1591",
+      "migrations_dir": "worker/migrations"
+    }
+  ]
 }

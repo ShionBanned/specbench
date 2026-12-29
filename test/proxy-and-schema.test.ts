@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { scoreOutput } from '../src/bench';
 import { validateJsonSchema } from '../src/schema';
 import { validateProxyEndpoint } from '../worker/src/security';
 
@@ -26,5 +27,33 @@ describe('SpecBench anti-CORS proxy & JSON Schema validator', () => {
     expect(validateJsonSchema({ intent: 'unknown', confidence: 0.92 }, schema).valid).toBe(false);
     expect(validateJsonSchema({ intent: 'refund', confidence: 0.2 }, schema).valid).toBe(false);
     expect(validateJsonSchema({ intent: 'refund' }, schema).valid).toBe(false);
+  });
+
+  it('enforces optional tc.jsonSchema inside scoreOutput', () => {
+    const tc = {
+      id: 'tc-schema',
+      name: 'Schema check',
+      prompt: 'Return JSON',
+      expectedContains: ['refund'],
+      requireJson: true,
+      jsonSchema: JSON.stringify({
+        type: 'object',
+        required: ['intent', 'confidence'],
+        properties: {
+          intent: { type: 'string', enum: ['refund'] },
+          confidence: { type: 'number', minimum: 0.7 },
+        },
+      }),
+    };
+
+    const validOut = scoreOutput(tc, '{"intent":"refund","confidence":0.95}');
+    expect(validOut.jsonValid).toBe(true);
+    expect(validOut.passed).toBe(true);
+    expect(validOut.accuracyScore).toBe(100);
+
+    const invalidOut = scoreOutput(tc, '{"intent":"refund","confidence":0.3}');
+    expect(invalidOut.jsonValid).toBe(true);
+    expect(invalidOut.passed).toBe(false);
+    expect(invalidOut.accuracyScore).toBe(50);
   });
 });
