@@ -1,30 +1,29 @@
-# SpecBench — LLM & Prompt Benchmark Lab
+# SpecBench
 
-**English** · **Español** below
+[![CI](https://github.com/ShionBanned/specbench/actions/workflows/ci.yml/badge.svg)](https://github.com/ShionBanned/specbench/actions/workflows/ci.yml)
 
-> Visual evaluation workbench to compare LLM models and prompts side-by-side on **accuracy**, **JSON schema validity**, **p50 / p95 / p99 latency**, and **estimated cost per 1,000 calls**.
+Visual LLM & prompt evaluation workbench comparing models on **accuracy, JSON validity, JSON Schema compliance, p50/p95/p99 latency, and cost per 1,000 calls** — with an allowlisted **anti-CORS Worker proxy**, native **Anthropic adapter**, **D1 shareable report links**, and a zero-dependency CI runner.
 
-- **Zero-setup Demo Mode:** loads realistic sample evaluations immediately with no API key required.
-- **Bring Your Own Key (BYOK):** optionally run custom test suites directly from your browser against any OpenAI-compatible endpoint. API keys are never persisted or sent to any third-party backend.
-- **Exportable Markdown reports:** copy clean GitHub-ready benchmark tables in one click.
-- **Built with:** React 18, TypeScript, Vite 6, Vitest, deployed on Cloudflare Workers Static Assets.
-
-## Quick Start
-
-```bash
-npm install
-npm test        # Vitest unit tests
-npm run build   # Type-check + production bundle
-npm run deploy  # Deploy to Cloudflare Workers
-```
+**Live Demo:** https://specbench.santyyt346.workers.dev
 
 ---
 
-## Resumen en Español
+## Features
 
-**SpecBench** es un laboratorio visual para comparar modelos de IA y prompts en paralelo midiendo **precisión (%)**, **validez JSON (%)**, **latencia p50/p95/p99 (ms)** y **costo estimado por cada 1.000 llamadas**.
+- **Multi-Provider Anti-CORS Proxy (`POST /api/proxy/chat`):** Allowlisted HTTPS proxy for OpenAI, OpenRouter, Groq, Anthropic (native `x-api-key` + response normalization), Gemini, Together, Fireworks, Mistral, and DeepSeek. Keys are forwarded in memory only and never logged or stored.
+- **Bounded Parallel Runner + Cancel:** Executes up to 3 eval cases concurrently with live progress counters and `AbortController` cancellation.
+- **Strict Scoring (`src/bench.ts`, `src/schema.ts`):** Rule-based checks, negative assertions (`!term`), `JSON.parse` validation, and optional per-case **JSON Schema** validation (`type`, `required`, `properties`, `enum`, `minLength`, `minimum`).
+- **D1 Shareable Report Links (`worker/migrations/0001_init.sql`):** Persist snapshots (`POST /api/runs/share`, `<= 150 KB`) and load them via `/?share=<slug>`.
+- **Case CRUD & Exports:** RFC 4180 CSV/JSON import, `Require JSON` toggle, 1-click case delete pills, editable `$/1k` pricing, `ES/EN` toggle, local history, Markdown reports, and SVG badges.
+- **GPU-Accelerated UI:** Dark-mode Liquid Glass design with `transform: scaleX(...)` latency bars and custom scrollbars.
 
-- Incluye **Modo Demo instantáneo** (sin API key) y ejecución opcional **BYOK** desde el navegador.
-- Exportación en 1 clic a reporte **Markdown** para GitHub o documentación.
+## Local Development & CI
 
-Built by **Santiago Montoya Salinas (Shion)**.
+```bash
+npm install
+npm test      # 11 unit, schema & Anthropic adapter tests
+npm run build
+npm run deploy
+```
+
+Use [scripts/specbench-ci.mjs](scripts/specbench-ci.mjs) in CI/CD pipelines to fail builds when prompt regressions drop below `--min-pass`.
