@@ -28,7 +28,16 @@ export function scoreOutput(tc: TestCase, output: string): { jsonValid: boolean;
   const jsonValid = isValidJsonOutput(output);
   const lower = output.toLowerCase();
   const terms = tc.expectedContains.map((t) => t.trim().toLowerCase()).filter(Boolean);
-  const hits = terms.length === 0 ? 1 : terms.filter((t) => lower.includes(t)).length / terms.length;
+  const hits =
+    terms.length === 0
+      ? 1
+      : terms.filter((t) => {
+          if (t.startsWith('!')) {
+            const forbidden = t.slice(1).trim();
+            return forbidden ? !lower.includes(forbidden) : true;
+          }
+          return lower.includes(t);
+        }).length / terms.length;
 
   let accuracyScore = Math.round(hits * 100);
   if (tc.requireJson && !jsonValid) {
@@ -110,7 +119,38 @@ export function buildSvgBadge(label: string, value: string, color = '#10b981'): 
 </svg>`;
 }
 
-/** Parses JSON array or simple CSV (`name,prompt,expected_keywords_pipe_sep,require_json`) into TestCase[]. */
+/** Parses a single RFC 4180 CSV line supporting quoted commas and escaped double quotes. */
+export function splitCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      fields.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  fields.push(cur.trim());
+  return fields;
+}
+
+/** Parses JSON array or RFC 4180 CSV (`name,prompt,expected_keywords_pipe_sep,require_json`) into TestCase[]. */
 export function parseImportedCases(raw: string, filename: string): TestCase[] {
   const text = raw.trim();
   if (!text) return [];
@@ -144,7 +184,7 @@ export function parseImportedCases(raw: string, filename: string): TestCase[] {
   return lines
     .slice(startIdx)
     .map((line, i) => {
-      const parts = line.split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
+      const parts = splitCsvLine(line);
       const name = parts[0] || `CSV Case ${i + 1}`;
       const prompt = parts[1] || '';
       if (!prompt) return null;

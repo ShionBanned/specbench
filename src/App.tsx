@@ -3,17 +3,42 @@ import { buildSvgBadge, computeCostUsd, estimateTokens, exportMarkdownReport, pa
 import { DEFAULT_CASES, DEFAULT_MODELS, runDemoBenchmark } from './demoData';
 import type { CaseResult, TestCase } from './types';
 
+const HISTORY_KEY = 'specbench_history_v1';
+
+interface RunHistoryItem {
+  id: string;
+  ts: string;
+  label: string;
+  cases: number;
+  passRatePct: number;
+  p95Ms: number;
+  costPer1k: number;
+}
+
+function loadHistory(): RunHistoryItem[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    const parsed = raw ? (JSON.parse(raw) as RunHistoryItem[]) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 10) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function App() {
   const [cases, setCases] = useState<TestCase[]>(DEFAULT_CASES);
   const [models, setModels] = useState(DEFAULT_MODELS);
   const [results, setResults] = useState<CaseResult[]>(() => runDemoBenchmark(DEFAULT_MODELS, DEFAULT_CASES));
+  const [history, setHistory] = useState<RunHistoryItem[]>(loadHistory);
   const [running, setRunning] = useState(false);
-  const [status, setStatus] = useState('Sample benchmark loaded (no API key required)');
+  const [status, setStatus] = useState('Sample benchmark loaded (rule-based scorer · no API key required)');
 
   // Optional BYOK (Bring Your Own Key) live OpenAI-compatible runner — runs strictly in browser.
   const [endpoint, setEndpoint] = useState('https://api.openai.com/v1/chat/completions');
   const [modelName, setModelName] = useState('gpt-4o-mini');
   const [targetSlotId, setTargetSlotId] = useState(DEFAULT_MODELS[0]!.id);
+  const [inputPrice, setInputPrice] = useState('0.00015');
+  const [outputPrice, setOutputPrice] = useState('0.0006');
   const [apiKey, setApiKey] = useState('');
   const [newCaseName, setNewCaseName] = useState('');
   const [newCasePrompt, setNewCasePrompt] = useState('');
@@ -39,11 +64,15 @@ export function App() {
     setRunning(true);
     setStatus(`Running live benchmark on ${modelName}…`);
     const slotBase = models.find((m) => m.id === targetSlotId) ?? models[0]!;
+    const parsedIn = Number.parseFloat(inputPrice);
+    const parsedOut = Number.parseFloat(outputPrice);
     const liveModel = {
       ...slotBase,
       label: `Live: ${modelName.trim()}`,
       provider: 'BYOK',
       modelName: modelName.trim(),
+      inputPer1kUsd: Number.isFinite(parsedIn) && parsedIn >= 0 ? parsedIn : slotBase.inputPer1kUsd,
+      outputPer1kUsd: Number.isFinite(parsedOut) && parsedOut >= 0 ? parsedOut : slotBase.outputPer1kUsd,
     };
     const nextRows: CaseResult[] = [];
     for (const tc of cases) {
@@ -100,6 +129,25 @@ export function App() {
     }
     setModels((prev) => prev.map((m) => (m.id === liveModel.id ? liveModel : m)));
     setResults((prev) => [...prev.filter((r) => r.modelId !== liveModel.id), ...nextRows]);
+    const liveSummary = summarizeModel(liveModel, nextRows);
+    const entry: RunHistoryItem = {
+      id: `run-${Date.now()}`,
+      ts: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      label: liveModel.label,
+      cases: nextRows.length,
+      passRatePct: liveSummary.passRatePct,
+      p95Ms: liveSummary.p95Ms,
+      costPer1k: liveSummary.avgCostPer1kUsd,
+    };
+    setHistory((prev) => {
+      const updated = [entry, ...prev].slice(0, 10);
+      try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return updated;
+    });
     setRunning(false);
     setStatus(`Live run finished for ${modelName} in slot "${slotBase.label}"`);
   }
@@ -250,6 +298,14 @@ export function App() {
             </select>
           </label>
           <label className="field">
+            Input $/1k tokens
+            <input type="number" step="0.00005" min="0" value={inputPrice} onChange={(e) => setInputPrice(e.target.value)} />
+          </label>
+          <label className="field">
+            Output $/1k tokens
+            <input type="number" step="0.00005" min="0" value={outputPrice} onChange={(e) => setOutputPrice(e.target.value)} />
+          </label>
+          <label className="field">
             API Key (never stored)
             <input type="password" placeholder="sk-..." value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
           </label>
@@ -281,6 +337,54 @@ export function App() {
           </div>
         </div>
       </section>
+
+      {history.length > 0 && (
+        <section className="card" style={{ marginBottom: 18 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <div className="card-title" style={{ marginBottom: 0 }}>Recent Live Runs (localStorage)</div>
+            <button
+              className="btn"
+              style={{ padding: '4px 10px', fontSize: 11.5 }}
+              onClick={() => {
+                setHistory([]);
+                try {
+                  localStorage.removeItem(HISTORY_KEY);
+                } catch {
+                  // Ignore
+                }
+              }}
+            >
+              Clear
+            </button>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Model</th>
+                  <th>Cases</th>
+                  <th>Pass Rate</th>
+                  <th>p95</th>
+                  <th>Cost / 1k</th>
+                </tr>
+              </thead>
+              <tbody>
+                {history.map((h) => (
+                  <tr key={h.id}>
+                    <td className="mono">{h.ts}</td>
+                    <td><strong>{h.label}</strong></td>
+                    <td className="mono">{h.cases}</td>
+                    <td className="mono">{h.passRatePct}%</td>
+                    <td className="mono">{h.p95Ms} ms</td>
+                    <td className="mono">${h.costPer1k.toFixed(4)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       <section className="card">
         <div className="card-title">Detailed Case Matrix ({results.length} runs)</div>

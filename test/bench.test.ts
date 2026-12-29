@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSvgBadge, computeCostUsd, exportMarkdownReport, isValidJsonOutput, parseImportedCases, percentile, scoreOutput, summarizeModel } from '../src/bench';
+import { buildSvgBadge, computeCostUsd, exportMarkdownReport, isValidJsonOutput, parseImportedCases, percentile, scoreOutput, splitCsvLine, summarizeModel } from '../src/bench';
 import { DEFAULT_CASES, DEFAULT_MODELS, runDemoBenchmark } from '../src/demoData';
 
 describe('SpecBench scoring engine', () => {
@@ -49,6 +49,15 @@ describe('SpecBench scoring engine', () => {
     expect(csvCases).toHaveLength(1);
     expect(csvCases[0]!.requireJson).toBe(false);
     expect(csvCases[0]!.expectedContains).toEqual(['ok', 'true']);
+  });
+
+  it('handles quoted commas and negative assertions (!term)', () => {
+    const parts = splitCsvLine('"Invoice, Q4","Extract total, tax for ""Acme""",total|!error,true');
+    expect(parts).toEqual(['Invoice, Q4', 'Extract total, tax for "Acme"', 'total|!error', 'true']);
+
+    const tc = { id: 'n1', name: 'No negation', prompt: 'p', expectedContains: ['approved', '!not approved'], requireJson: false };
+    expect(scoreOutput(tc, 'Payment was not approved').passed).toBe(false);
+    expect(scoreOutput(tc, 'Payment was approved').passed).toBe(true);
   });
 
   it('generates safe SVG badge markup', () => {
