@@ -78,13 +78,14 @@ export function App() {
     for (const tc of cases) {
       const t0 = performance.now();
       try {
-        const res = await fetch(endpoint, {
+        const res = await fetch('/api/proxy/chat', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${apiKey.trim()}`,
           },
           body: JSON.stringify({
+            endpoint,
             model: modelName.trim(),
             messages: [{ role: 'user', content: tc.prompt }],
             temperature: 0,
