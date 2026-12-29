@@ -25,7 +25,10 @@ export function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(trimmed.length / 4));
 }
 
-export function scoreOutput(tc: TestCase, output: string): { jsonValid: boolean; accuracyScore: number; passed: boolean } {
+export function scoreOutput(
+  tc: TestCase,
+  output: string
+): { jsonValid: boolean; schemaValid: boolean; accuracyScore: number; passed: boolean } {
   const jsonValid = isValidJsonOutput(output);
   const lower = output.toLowerCase();
   const terms = tc.expectedContains.map((t) => t.trim().toLowerCase()).filter(Boolean);
@@ -63,7 +66,7 @@ export function scoreOutput(tc: TestCase, output: string): { jsonValid: boolean;
     }
   }
   const passed = accuracyScore >= 80 && (!tc.requireJson || jsonValid) && schemaValid;
-  return { jsonValid, accuracyScore, passed };
+  return { jsonValid, schemaValid, accuracyScore, passed };
 }
 
 export function computeCostUsd(model: Pick<ModelConfig, 'inputPer1kUsd' | 'outputPer1kUsd'>, inputTokens: number, outputTokens: number): number {

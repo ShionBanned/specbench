@@ -28,6 +28,7 @@ export interface CaseResult {
   outputTokens: number;
   costUsd: number;
   jsonValid: boolean;
+  schemaValid?: boolean;
   accuracyScore: number; // 0..100
   passed: boolean;
   error?: string;

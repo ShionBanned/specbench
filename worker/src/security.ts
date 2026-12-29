@@ -27,6 +27,57 @@ export function validateProxyEndpoint(rawUrl: string): { ok: boolean; error?: st
   return { ok: true, url: parsed.toString() };
 }
 
+export function isAnthropicHost(rawUrl: string): boolean {
+  try {
+    return new URL(rawUrl).hostname.toLowerCase() === 'api.anthropic.com';
+  } catch {
+    return false;
+  }
+}
+
+export function buildAnthropicRequestBody(params: {
+  model: string;
+  messages: { role?: string; content?: string }[];
+  temperature?: number;
+  max_tokens?: number;
+}): Record<string, unknown> {
+  const systemParts: string[] = [];
+  const filteredMessages: { role: 'user' | 'assistant'; content: string }[] = [];
+
+  for (const m of params.messages) {
+    const content = String(m.content ?? '');
+    if (m.role === 'system') {
+      systemParts.push(content);
+    } else {
+      filteredMessages.push({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content,
+      });
+    }
+  }
+
+  return {
+    model: params.model,
+    max_tokens: typeof params.max_tokens === 'number' && Number.isFinite(params.max_tokens) ? params.max_tokens : 1024,
+    temperature: typeof params.temperature === 'number' ? params.temperature : 0,
+    ...(systemParts.length > 0 ? { system: systemParts.join('\n\n') } : {}),
+    messages: filteredMessages,
+  };
+}
+
+export function normalizeAnthropicResponse(data: Record<string, unknown>): Record<string, unknown> {
+  const blocks = Array.isArray(data.content) ? (data.content as { text?: string }[]) : [];
+  const text = blocks.map((b) => b.text ?? '').join('');
+  const usage = (data.usage ?? {}) as { input_tokens?: number; output_tokens?: number };
+  return {
+    choices: [{ message: { content: text } }],
+    usage: {
+      prompt_tokens: usage.input_tokens ?? 0,
+      completion_tokens: usage.output_tokens ?? 0,
+    },
+  };
+}
+
 export function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,

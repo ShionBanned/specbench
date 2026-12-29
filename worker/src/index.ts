@@ -1,4 +1,11 @@
-import { ALLOWED_LLM_HOSTS, jsonResponse, validateProxyEndpoint } from './security';
+import {
+  ALLOWED_LLM_HOSTS,
+  buildAnthropicRequestBody,
+  isAnthropicHost,
+  jsonResponse,
+  normalizeAnthropicResponse,
+  validateProxyEndpoint,
+} from './security';
 
 interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
@@ -128,28 +135,53 @@ export default {
       }
 
       // Forward in memory only — never log or persist Authorization header.
-      const upstreamPayload: Record<string, unknown> = {
-        model: String(body.model).trim(),
-        messages: body.messages,
-        temperature: typeof body.temperature === 'number' ? body.temperature : 0,
-      };
-      if (typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)) {
-        upstreamPayload.max_tokens = body.max_tokens;
-      }
+      const anthropic = isAnthropicHost(endpointCheck.url);
+      const apiKey = authHeader.replace(/^Bearer\s+/i, '').trim();
+      const upstreamPayload: Record<string, unknown> = anthropic
+        ? buildAnthropicRequestBody({
+            model: String(body.model).trim(),
+            messages: body.messages as { role?: string; content?: string }[],
+            temperature: body.temperature,
+            max_tokens: body.max_tokens,
+          })
+        : {
+            model: String(body.model).trim(),
+            messages: body.messages,
+            temperature: typeof body.temperature === 'number' ? body.temperature : 0,
+            ...(typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)
+              ? { max_tokens: body.max_tokens }
+              : {}),
+          };
 
       const t0 = Date.now();
       try {
         const upstream = await fetch(endpointCheck.url, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: authHeader,
-          },
+          signal: AbortSignal.timeout(25000),
+          headers: anthropic
+            ? {
+                'Content-Type': 'application/json',
+                'x-api-key': apiKey,
+                'anthropic-version': '2023-06-01',
+              }
+            : {
+                'Content-Type': 'application/json',
+                Authorization: authHeader,
+              },
           body: JSON.stringify(upstreamPayload),
         });
         const latencyMs = Date.now() - t0;
         const text = await upstream.text();
-        return new Response(text, {
+        let responseBody = text;
+        if (anthropic && upstream.ok) {
+          try {
+            const parsed = JSON.parse(text) as Record<string, unknown>;
+            responseBody = JSON.stringify(normalizeAnthropicResponse(parsed));
+          } catch {
+            // Leave raw body if upstream was not JSON
+          }
+        }
+        return new Response(responseBody, {
           status: upstream.status,
           headers: {
             'Content-Type': upstream.headers.get('Content-Type') ?? 'application/json; charset=utf-8',

@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { buildSvgBadge, computeCostUsd, estimateTokens, exportMarkdownReport, parseImportedCases, scoreOutput, summarizeModel } from './bench';
 import { DEFAULT_CASES, DEFAULT_MODELS, runDemoBenchmark } from './demoData';
 import type { CaseResult, ModelConfig, TestCase } from './types';
 
+type Locale = 'en' | 'es';
+
 const HISTORY_KEY = 'specbench_history_v1';
+const CONCURRENCY = 3;
 
 interface RunHistoryItem {
   id: string;
@@ -26,14 +29,16 @@ function loadHistory(): RunHistoryItem[] {
 }
 
 export function App() {
+  const [locale, setLocale] = useState<Locale>('en');
   const [cases, setCases] = useState<TestCase[]>(DEFAULT_CASES);
   const [models, setModels] = useState(DEFAULT_MODELS);
   const [results, setResults] = useState<CaseResult[]>(() => runDemoBenchmark(DEFAULT_MODELS, DEFAULT_CASES));
   const [history, setHistory] = useState<RunHistoryItem[]>(loadHistory);
   const [running, setRunning] = useState(false);
-  const [status, setStatus] = useState('Sample benchmark loaded (rule-based scorer · no API key required)');
+  const [status, setStatus] = useState('Sample benchmark loaded (rule-based + JSON Schema scorer · no API key required)');
+  const abortRef = useRef<AbortController | null>(null);
 
-  // Optional BYOK (Bring Your Own Key) live OpenAI-compatible runner — runs strictly in browser.
+  // Optional BYOK live runner (proxied in memory via /api/proxy/chat — OpenAI-compatible & native Anthropic).
   const [endpoint, setEndpoint] = useState('https://api.openai.com/v1/chat/completions');
   const [modelName, setModelName] = useState('gpt-4o-mini');
   const [targetSlotId, setTargetSlotId] = useState(DEFAULT_MODELS[0]!.id);
@@ -44,7 +49,10 @@ export function App() {
   const [newCasePrompt, setNewCasePrompt] = useState('');
   const [newCaseExpected, setNewCaseExpected] = useState('');
   const [newCaseSchema, setNewCaseSchema] = useState('');
+  const [newCaseRequireJson, setNewCaseRequireJson] = useState(true);
   const [sharing, setSharing] = useState(false);
+
+  const isEs = locale === 'es';
 
   useEffect(() => {
     const shareSlug = new URLSearchParams(window.location.search).get('share');
@@ -93,20 +101,32 @@ export function App() {
   function handleRunDemo() {
     setModels(DEFAULT_MODELS);
     setResults(runDemoBenchmark(DEFAULT_MODELS, cases));
-    setStatus('Demo benchmark refreshed');
+    setStatus(isEs ? 'Suite demo actualizada' : 'Demo benchmark refreshed');
+  }
+
+  function handleCancelLive() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setRunning(false);
+    setStatus(isEs ? 'Ejecución cancelada por el usuario' : 'Live benchmark cancelled');
   }
 
   async function handleRunLive() {
     if (!apiKey.trim()) {
-      setStatus('Enter an API key first (stays strictly in your browser)');
+      setStatus(isEs ? 'Ingresa una API key primero (solo en memoria)' : 'Enter an API key first (stays strictly in memory)');
       return;
     }
+    const controller = new AbortController();
+    abortRef.current = controller;
     setRunning(true);
-    setStatus(`Running live benchmark on ${modelName}…`);
+    let completedCount = 0;
+    const total = cases.length;
+    setStatus(isEs ? `Ejecutando 0/${total} en ${modelName}…` : `Running 0/${total} on ${modelName}…`);
+
     const slotBase = models.find((m) => m.id === targetSlotId) ?? models[0]!;
     const parsedIn = Number.parseFloat(inputPrice);
     const parsedOut = Number.parseFloat(outputPrice);
-    const liveModel = {
+    const liveModel: ModelConfig = {
       ...slotBase,
       label: `Live: ${modelName.trim()}`,
       provider: 'BYOK',
@@ -114,68 +134,89 @@ export function App() {
       inputPer1kUsd: Number.isFinite(parsedIn) && parsedIn >= 0 ? parsedIn : slotBase.inputPer1kUsd,
       outputPer1kUsd: Number.isFinite(parsedOut) && parsedOut >= 0 ? parsedOut : slotBase.outputPer1kUsd,
     };
-    const nextRows: CaseResult[] = [];
-    for (const tc of cases) {
-      const t0 = performance.now();
-      try {
-        const res = await fetch('/api/proxy/chat', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey.trim()}`,
-          },
-          body: JSON.stringify({
-            endpoint,
-            model: modelName.trim(),
-            messages: [{ role: 'user', content: tc.prompt }],
-            temperature: 0,
-          }),
-        });
-        const latencyMs = Math.round(performance.now() - t0);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as {
-          choices?: { message?: { content?: string } }[];
-          usage?: { prompt_tokens?: number; completion_tokens?: number };
-        };
-        const out = data.choices?.[0]?.message?.content ?? '';
-        const inTok = data.usage?.prompt_tokens ?? estimateTokens(tc.prompt);
-        const outTok = data.usage?.completion_tokens ?? estimateTokens(out);
-        nextRows.push({
-          caseId: tc.id,
-          caseName: tc.name,
-          modelId: liveModel.id,
-          output: out,
-          latencyMs,
-          inputTokens: inTok,
-          outputTokens: outTok,
-          costUsd: computeCostUsd(liveModel, inTok, outTok),
-          ...scoreOutput(tc, out),
-        });
-      } catch (err) {
-        nextRows.push({
-          caseId: tc.id,
-          caseName: tc.name,
-          modelId: liveModel.id,
-          output: '',
-          latencyMs: Math.round(performance.now() - t0),
-          inputTokens: 0,
-          outputTokens: 0,
-          costUsd: 0,
-          jsonValid: false,
-          accuracyScore: 0,
-          passed: false,
-          error: err instanceof Error ? err.message : 'network_error',
-        });
+
+    const nextRows: CaseResult[] = new Array(total);
+    let nextIdx = 0;
+
+    async function worker() {
+      while (nextIdx < total && !controller.signal.aborted) {
+        const i = nextIdx++;
+        const tc = cases[i]!;
+        const t0 = performance.now();
+        try {
+          const res = await fetch('/api/proxy/chat', {
+            method: 'POST',
+            signal: controller.signal,
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${apiKey.trim()}`,
+            },
+            body: JSON.stringify({
+              endpoint,
+              model: modelName.trim(),
+              messages: [{ role: 'user', content: tc.prompt }],
+              temperature: 0,
+            }),
+          });
+          const latencyMs = Math.round(performance.now() - t0);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = (await res.json()) as {
+            choices?: { message?: { content?: string } }[];
+            usage?: { prompt_tokens?: number; completion_tokens?: number };
+          };
+          const out = data.choices?.[0]?.message?.content ?? '';
+          const inTok = data.usage?.prompt_tokens ?? estimateTokens(tc.prompt);
+          const outTok = data.usage?.completion_tokens ?? estimateTokens(out);
+          nextRows[i] = {
+            caseId: tc.id,
+            caseName: tc.name,
+            modelId: liveModel.id,
+            output: out,
+            latencyMs,
+            inputTokens: inTok,
+            outputTokens: outTok,
+            costUsd: computeCostUsd(liveModel, inTok, outTok),
+            ...scoreOutput(tc, out),
+          };
+        } catch (err) {
+          if (controller.signal.aborted) return;
+          nextRows[i] = {
+            caseId: tc.id,
+            caseName: tc.name,
+            modelId: liveModel.id,
+            output: '',
+            latencyMs: Math.round(performance.now() - t0),
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 0,
+            jsonValid: false,
+            schemaValid: false,
+            accuracyScore: 0,
+            passed: false,
+            error: err instanceof Error ? err.message : 'network_error',
+          };
+        }
+        completedCount++;
+        if (!controller.signal.aborted) {
+          setStatus(isEs ? `Ejecutando ${completedCount}/${total} en ${modelName}…` : `Running ${completedCount}/${total} on ${modelName}…`);
+        }
       }
     }
+
+    const workers = Array.from({ length: Math.min(CONCURRENCY, total) }, () => worker());
+    await Promise.all(workers);
+
+    if (controller.signal.aborted) return;
+    abortRef.current = null;
+    const finalized = nextRows.filter(Boolean);
     setModels((prev) => prev.map((m) => (m.id === liveModel.id ? liveModel : m)));
-    setResults((prev) => [...prev.filter((r) => r.modelId !== liveModel.id), ...nextRows]);
-    const liveSummary = summarizeModel(liveModel, nextRows);
+    setResults((prev) => [...prev.filter((r) => r.modelId !== liveModel.id), ...finalized]);
+    const liveSummary = summarizeModel(liveModel, finalized);
     const entry: RunHistoryItem = {
       id: `run-${Date.now()}`,
       ts: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       label: liveModel.label,
-      cases: nextRows.length,
+      cases: finalized.length,
       passRatePct: liveSummary.passRatePct,
       p95Ms: liveSummary.p95Ms,
       costPer1k: liveSummary.avgCostPer1kUsd,
@@ -190,7 +231,11 @@ export function App() {
       return updated;
     });
     setRunning(false);
-    setStatus(`Live run finished for ${modelName} in slot "${slotBase.label}"`);
+    setStatus(
+      isEs
+        ? `Corrida completada para ${modelName} (${finalized.length} casos en paralelo)`
+        : `Live run finished for ${modelName} in slot "${slotBase.label}" (${finalized.length} cases)`
+    );
   }
 
   function handleImportFile(e: ChangeEvent<HTMLInputElement>) {
@@ -201,12 +246,12 @@ export function App() {
       try {
         const imported = parseImportedCases(String(reader.result ?? ''), file.name);
         if (imported.length === 0) {
-          setStatus('No valid test cases found in file');
+          setStatus(isEs ? 'No se encontraron casos válidos en el archivo' : 'No valid test cases found in file');
           return;
         }
         setCases(imported);
         setResults(runDemoBenchmark(models, imported));
-        setStatus(`Imported ${imported.length} cases from ${file.name}`);
+        setStatus(isEs ? `Importados ${imported.length} casos desde ${file.name}` : `Imported ${imported.length} cases from ${file.name}`);
       } catch (err) {
         setStatus(`Import error: ${err instanceof Error ? err.message : 'invalid file'}`);
       }
@@ -236,7 +281,7 @@ export function App() {
       try {
         JSON.parse(schemaTrimmed);
       } catch {
-        setStatus('Invalid JSON Schema syntax in custom eval case');
+        setStatus(isEs ? 'JSON Schema inválido en el caso personalizado' : 'Invalid JSON Schema syntax in custom eval case');
         return;
       }
     }
@@ -245,7 +290,7 @@ export function App() {
       name: newCaseName.trim(),
       prompt: newCasePrompt.trim(),
       expectedContains: newCaseExpected.split(',').map((s) => s.trim()).filter(Boolean),
-      requireJson: true,
+      requireJson: newCaseRequireJson,
       ...(schemaTrimmed ? { jsonSchema: schemaTrimmed } : {}),
     };
     setCases((prev) => [...prev, tc]);
@@ -253,7 +298,15 @@ export function App() {
     setNewCasePrompt('');
     setNewCaseExpected('');
     setNewCaseSchema('');
-    setStatus(`Added test case: ${tc.name}`);
+    setStatus(isEs ? `Caso agregado: ${tc.name}` : `Added test case: ${tc.name}`);
+  }
+
+  function handleDeleteCase(caseId: string) {
+    if (cases.length <= 1) return;
+    const nextCases = cases.filter((c) => c.id !== caseId);
+    setCases(nextCases);
+    setResults((prev) => prev.filter((r) => r.caseId !== caseId));
+    setStatus(isEs ? `Caso eliminado (${nextCases.length} restantes)` : `Case deleted (${nextCases.length} remaining)`);
   }
 
   async function handleShareReport() {
@@ -274,7 +327,7 @@ export function App() {
       const fullUrl = `${window.location.origin}${data.url}`;
       await navigator.clipboard?.writeText(fullUrl).catch(() => undefined);
       window.history.replaceState(null, '', data.url);
-      setStatus(`Shared link copied: ${fullUrl}`);
+      setStatus(isEs ? `Enlace copiado: ${fullUrl}` : `Shared link copied: ${fullUrl}`);
     } catch (err) {
       setStatus(`Share failed: ${err instanceof Error ? err.message : 'network_error'}`);
     } finally {
@@ -285,7 +338,7 @@ export function App() {
   async function handleCopyMarkdown() {
     const md = exportMarkdownReport(summaries);
     await navigator.clipboard?.writeText(md).catch(() => undefined);
-    setStatus('Markdown report copied to clipboard');
+    setStatus(isEs ? 'Reporte Markdown copiado al portapapeles' : 'Markdown report copied to clipboard');
   }
 
   return (
@@ -295,25 +348,43 @@ export function App() {
           <div className="logo">SB</div>
           <div>
             <h1>SpecBench</h1>
-            <p>LLM &amp; Prompt Benchmark Lab · Accuracy, JSON Validity, p50/p95/p99 &amp; Cost</p>
+            <p>
+              {isEs
+                ? 'Evaluador LLM & Prompts · Precisión, JSON Schema, p50/p95/p99 y Costo'
+                : 'LLM & Prompt Benchmark Lab · Accuracy, JSON Schema, p50/p95/p99 & Cost'}
+            </p>
           </div>
         </div>
         <div className="actions">
+          <div className="segmented" role="group" aria-label="Language">
+            <button type="button" className={locale === 'es' ? 'active' : ''} onClick={() => setLocale('es')}>
+              ES
+            </button>
+            <button type="button" className={locale === 'en' ? 'active' : ''} onClick={() => setLocale('en')}>
+              EN
+            </button>
+          </div>
           <label className="btn" style={{ display: 'inline-flex', alignItems: 'center', cursor: 'pointer' }}>
-            Import JSON/CSV
+            {isEs ? 'Importar JSON/CSV' : 'Import JSON/CSV'}
             <input type="file" accept=".json,.csv,application/json,text/csv" onChange={handleImportFile} style={{ display: 'none' }} />
           </label>
-          <button className="btn" onClick={handleDownloadBadge}>Export SVG Badge</button>
-          <button className="btn" onClick={() => void handleCopyMarkdown()}>Copy Markdown Report</button>
-          <button className="btn" disabled={sharing} onClick={() => void handleShareReport()}>
-            {sharing ? 'Sharing…' : 'Share Report Link'}
+          <button className="btn" onClick={handleDownloadBadge}>
+            {isEs ? 'Badge SVG' : 'Export SVG Badge'}
           </button>
-          <button className="btn btn-primary" onClick={handleRunDemo}>Re-run Demo Suite</button>
+          <button className="btn" onClick={() => void handleCopyMarkdown()}>
+            {isEs ? 'Copiar MD' : 'Copy Markdown'}
+          </button>
+          <button className="btn" disabled={sharing} onClick={() => void handleShareReport()}>
+            {sharing ? (isEs ? 'Compartiendo…' : 'Sharing…') : isEs ? 'Compartir enlace' : 'Share Report Link'}
+          </button>
+          <button className="btn btn-primary" onClick={handleRunDemo}>
+            {isEs ? 'Re-correr Demo' : 'Re-run Demo Suite'}
+          </button>
         </div>
       </header>
 
       <p style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 0, marginBottom: 16 }}>
-        Status: <strong style={{ color: '#6ee7b7' }}>{status}</strong> · {cases.length} test cases
+        {isEs ? 'Estado:' : 'Status:'} <strong style={{ color: '#6ee7b7' }}>{status}</strong> · {cases.length} {isEs ? 'casos' : 'test cases'}
       </p>
 
       <section className="grid-3">
@@ -331,24 +402,30 @@ export function App() {
             <div className="stat-row">
               <div className="stat">
                 <div className="v">{s.accuracyPct}%</div>
-                <div className="k">Accuracy</div>
+                <div className="k">{isEs ? 'Precisión' : 'Accuracy'}</div>
               </div>
               <div className="stat">
                 <div className="v">{s.jsonValidPct}%</div>
-                <div className="k">JSON valid</div>
+                <div className="k">{isEs ? 'JSON válido' : 'JSON valid'}</div>
               </div>
               <div className="stat">
                 <div className="v">${s.avgCostPer1kUsd.toFixed(3)}</div>
-                <div className="k">Cost / 1k</div>
+                <div className="k">{isEs ? 'Costo / 1k' : 'Cost / 1k'}</div>
               </div>
             </div>
             <div className="bar-wrap">
               <div className="bar-label">
-                <span>Latency p50 / p95 / p99</span>
+                <span>{isEs ? 'Latencia p50 / p95 / p99' : 'Latency p50 / p95 / p99'}</span>
                 <span className="mono">{s.p50Ms} / {s.p95Ms} / {s.p99Ms} ms</span>
               </div>
               <div className="bar-bg">
-                <div className="bar-fill" style={{ width: `${Math.round((s.p95Ms / maxLatency) * 100)}%`, background: s.color }} />
+                <div
+                  className="bar-fill"
+                  style={{
+                    transform: `scaleX(${Math.max(0.04, Math.min(1, s.p95Ms / maxLatency))})`,
+                    background: s.color,
+                  }}
+                />
               </div>
             </div>
           </div>
@@ -356,10 +433,14 @@ export function App() {
       </section>
 
       <section className="card" style={{ marginBottom: 18 }}>
-        <div className="card-title">Optional: Run Against Your Own Endpoint (BYOK — Browser Only)</div>
+        <div className="card-title">
+          {isEs
+            ? 'Opcional: Ejecutar contra tu endpoint (BYOK · Proxy anti-CORS · OpenAI & Anthropic)'
+            : 'Optional: Run Against Your Own Endpoint (BYOK · Anti-CORS Proxy · OpenAI & Anthropic)'}
+        </div>
         <div className="live-grid">
           <label className="field">
-            Endpoint URL (OpenAI-compatible)
+            Endpoint URL (allowlisted HTTPS)
             <input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />
           </label>
           <label className="field">
@@ -367,12 +448,8 @@ export function App() {
             <input value={modelName} onChange={(e) => setModelName(e.target.value)} />
           </label>
           <label className="field">
-            Target Slot (compare 3 live models)
-            <select
-              value={targetSlotId}
-              onChange={(e) => setTargetSlotId(e.target.value)}
-              style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border)', background: '#0b0b0e', color: 'var(--text)', fontSize: 13 }}
-            >
+            {isEs ? 'Slot destino (compara 3 modelos)' : 'Target Slot (compare 3 live models)'}
+            <select value={targetSlotId} onChange={(e) => setTargetSlotId(e.target.value)}>
               {models.map((m) => (
                 <option key={m.id} value={m.id}>{m.label}</option>
               ))}
@@ -387,50 +464,81 @@ export function App() {
             <input type="number" step="0.00005" min="0" value={outputPrice} onChange={(e) => setOutputPrice(e.target.value)} />
           </label>
           <label className="field">
-            API Key (never stored)
+            API Key ({isEs ? 'solo en memoria' : 'never stored'})
             <input type="password" placeholder="sk-..." value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
           </label>
-          <div style={{ display: 'flex', alignItems: 'flex-end' }}>
-            <button className="btn btn-primary" style={{ width: '100%' }} disabled={running} onClick={() => void handleRunLive()}>
-              {running ? 'Running…' : 'Run Live Suite'}
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8 }}>
+            <button className="btn btn-primary" style={{ flex: 1 }} disabled={running} onClick={() => void handleRunLive()}>
+              {running ? (isEs ? 'Corriendo…' : 'Running…') : isEs ? 'Correr Live' : 'Run Live Suite'}
             </button>
+            {running && (
+              <button type="button" className="btn btn-danger" onClick={handleCancelLive}>
+                {isEs ? 'Cancelar' : 'Cancel'}
+              </button>
+            )}
           </div>
         </div>
       </section>
 
       <section className="card" style={{ marginBottom: 18 }}>
-        <div className="card-title">Add Custom Eval Case</div>
+        <div className="card-title">{isEs ? 'Gestionar casos de evaluación' : 'Add & Manage Eval Cases'}</div>
         <div className="live-grid">
           <label className="field">
-            Case Name
+            {isEs ? 'Nombre del caso' : 'Case Name'}
             <input placeholder="e.g. Extract date" value={newCaseName} onChange={(e) => setNewCaseName(e.target.value)} />
           </label>
           <label className="field">
-            Expected keywords (comma-separated)
-            <input placeholder="approved, 2027" value={newCaseExpected} onChange={(e) => setNewCaseExpected(e.target.value)} />
+            {isEs ? 'Keywords esperadas (coma)' : 'Expected keywords (comma-separated)'}
+            <input placeholder="approved, 2027, !error" value={newCaseExpected} onChange={(e) => setNewCaseExpected(e.target.value)} />
           </label>
           <label className="field">
             Prompt
             <input placeholder="Return JSON with..." value={newCasePrompt} onChange={(e) => setNewCasePrompt(e.target.value)} />
           </label>
           <label className="field">
-            JSON Schema (optional)
+            JSON Schema ({isEs ? 'opcional' : 'optional'})
             <input
               placeholder='{"type":"object","required":["status"]}'
               value={newCaseSchema}
               onChange={(e) => setNewCaseSchema(e.target.value)}
             />
           </label>
+          <label className="check-inline">
+            <input
+              type="checkbox"
+              checked={newCaseRequireJson}
+              onChange={(e) => setNewCaseRequireJson(e.target.checked)}
+            />
+            {isEs ? 'Exigir JSON válido' : 'Require valid JSON'}
+          </label>
           <div style={{ display: 'flex', alignItems: 'flex-end' }}>
-            <button className="btn" style={{ width: '100%' }} onClick={handleAddCase}>+ Add Case</button>
+            <button className="btn" style={{ width: '100%' }} onClick={handleAddCase}>
+              {isEs ? '+ Agregar caso' : '+ Add Case'}
+            </button>
           </div>
+        </div>
+        <div className="case-pills">
+          {cases.map((tc) => (
+            <span key={tc.id} className="case-pill">
+              <span>{tc.name}</span>
+              <button
+                type="button"
+                title={isEs ? 'Eliminar caso' : 'Delete case'}
+                aria-label={`Delete ${tc.name}`}
+                disabled={cases.length <= 1}
+                onClick={() => handleDeleteCase(tc.id)}
+              >
+                ×
+              </button>
+            </span>
+          ))}
         </div>
       </section>
 
       {history.length > 0 && (
         <section className="card" style={{ marginBottom: 18 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <div className="card-title" style={{ marginBottom: 0 }}>Recent Live Runs (localStorage)</div>
+            <div className="card-title" style={{ marginBottom: 0 }}>{isEs ? 'Historial local (localStorage)' : 'Recent Live Runs (localStorage)'}</div>
             <button
               className="btn"
               style={{ padding: '4px 10px', fontSize: 11.5 }}
@@ -443,16 +551,16 @@ export function App() {
                 }
               }}
             >
-              Clear
+              {isEs ? 'Limpiar' : 'Clear'}
             </button>
           </div>
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Time</th>
+                  <th>{isEs ? 'Hora' : 'Time'}</th>
                   <th>Model</th>
-                  <th>Cases</th>
+                  <th>{isEs ? 'Casos' : 'Cases'}</th>
                   <th>Pass Rate</th>
                   <th>p95</th>
                   <th>Cost / 1k</th>
@@ -476,23 +584,28 @@ export function App() {
       )}
 
       <section className="card">
-        <div className="card-title">Detailed Case Matrix ({results.length} runs)</div>
+        <div className="card-title">
+          {isEs ? `Matriz detallada de casos (${results.length} corridas)` : `Detailed Case Matrix (${results.length} runs)`}
+        </div>
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Case</th>
+                <th>{isEs ? 'Caso' : 'Case'}</th>
                 <th>Model</th>
-                <th>Status</th>
+                <th>{isEs ? 'Estado' : 'Status'}</th>
                 <th>Score</th>
                 <th>JSON</th>
-                <th>Latency</th>
-                <th>Output Preview</th>
+                <th>Schema</th>
+                <th>{isEs ? 'Latencia' : 'Latency'}</th>
+                <th>{isEs ? 'Salida' : 'Output Preview'}</th>
               </tr>
             </thead>
             <tbody>
               {results.map((r) => {
                 const m = models.find((x) => x.id === r.modelId);
+                const tc = cases.find((c) => c.id === r.caseId);
+                const hasSchema = Boolean(tc?.jsonSchema?.trim());
                 return (
                   <tr key={`${r.modelId}-${r.caseId}`}>
                     <td><strong>{r.caseName}</strong></td>
@@ -504,8 +617,9 @@ export function App() {
                     </td>
                     <td className="mono">{r.accuracyScore}%</td>
                     <td>{r.jsonValid ? 'OK' : 'Invalid'}</td>
+                    <td>{hasSchema ? (r.schemaValid === false ? 'Fail' : 'OK') : '—'}</td>
                     <td className="mono">{r.latencyMs} ms</td>
-                    <td className="mono" style={{ maxWidth: 340, wordBreak: 'break-word', color: '#cbd5e1' }}>
+                    <td className="mono" style={{ maxWidth: 320, wordBreak: 'break-word', color: '#cbd5e1' }}>
                       {r.error ?? r.output}
                     </td>
                   </tr>

@@ -175,15 +175,11 @@ select:focus-visible {
   overflow: hidden;
 }
 .bar-fill {
+  width: 100%;
   height: 100%;
   border-radius: 999px;
   transform-origin: left center;
-  animation: barReveal 520ms var(--ease-out);
-  transition: width 360ms var(--ease-out);
-}
-@keyframes barReveal {
-  from { transform: scaleX(0); opacity: 0.7; }
-  to { transform: scaleX(1); opacity: 1; }
+  transition: transform 360ms var(--ease-out);
 }
 
 .table-wrap { overflow-x: auto; }
@@ -230,7 +226,93 @@ input, textarea, select {
   font-family: inherit;
   transition: border-color var(--dur-ui) var(--ease-out), background-color var(--dur-ui) var(--ease-out);
 }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  height: 38px;
+  align-items: center;
+}
+.segmented button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 11px;
+  height: 32px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-ui) var(--ease-out), color var(--dur-ui) var(--ease-out);
+}
+.segmented button:active { transform: scale(0.95); }
+.segmented button.active { background: rgba(255, 255, 255, 0.14); color: var(--text); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16); }
+
+.case-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+}
+.case-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.case-pill button {
+  appearance: none;
+  border: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+.case-pill button:disabled { opacity: 0.35; cursor: not-allowed; }
+@media (hover: hover) and (pointer: fine) {
+  .case-pill button:hover:not(:disabled) { background: rgba(251, 113, 133, 0.2); color: #fda4af; }
+}
+.check-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+  min-height: 40px;
+}
+.check-inline input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.btn-danger {
+  background: rgba(251, 113, 133, 0.14);
+  border-color: rgba(251, 113, 133, 0.34);
+  color: #fda4af;
+}
 
 @media (hover: hover) and (pointer: fine) {
   .btn:hover:not(:disabled) {

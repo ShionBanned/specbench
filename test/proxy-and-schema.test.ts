@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { scoreOutput } from '../src/bench';
 import { validateJsonSchema } from '../src/schema';
-import { validateProxyEndpoint } from '../worker/src/security';
+import {
+  buildAnthropicRequestBody,
+  isAnthropicHost,
+  normalizeAnthropicResponse,
+  validateProxyEndpoint,
+} from '../worker/src/security';
 
 describe('SpecBench anti-CORS proxy & JSON Schema validator', () => {
   it('allows only HTTPS requests to allowlisted LLM providers', () => {
@@ -53,7 +58,33 @@ describe('SpecBench anti-CORS proxy & JSON Schema validator', () => {
 
     const invalidOut = scoreOutput(tc, '{"intent":"refund","confidence":0.3}');
     expect(invalidOut.jsonValid).toBe(true);
+    expect(invalidOut.schemaValid).toBe(false);
     expect(invalidOut.passed).toBe(false);
     expect(invalidOut.accuracyScore).toBe(50);
+  });
+
+  it('translates Anthropic native requests and responses to OpenAI shape', () => {
+    expect(isAnthropicHost('https://api.anthropic.com/v1/messages')).toBe(true);
+    expect(isAnthropicHost('https://api.openai.com/v1/chat/completions')).toBe(false);
+
+    const req = buildAnthropicRequestBody({
+      model: 'claude-sonnet-4-20250514',
+      messages: [
+        { role: 'system', content: 'Respond in JSON only.' },
+        { role: 'user', content: 'Classify refund request.' },
+      ],
+      temperature: 0,
+    });
+    expect(req.system).toBe('Respond in JSON only.');
+    expect(Array.isArray(req.messages)).toBe(true);
+    expect((req.messages as unknown[]).length).toBe(1);
+
+    const norm = normalizeAnthropicResponse({
+      content: [{ text: '{"intent":"refund"}' }],
+      usage: { input_tokens: 42, output_tokens: 18 },
+    });
+    expect((norm.choices as { message: { content: string } }[])[0].message.content).toBe('{"intent":"refund"}');
+    expect((norm.usage as { prompt_tokens: number; completion_tokens: number }).prompt_tokens).toBe(42);
+    expect((norm.usage as { prompt_tokens: number; completion_tokens: number }).completion_tokens).toBe(18);
   });
 });
