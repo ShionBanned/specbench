@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
-import { computeCostUsd, estimateTokens, exportMarkdownReport, scoreOutput, summarizeModel } from './bench';
+import { useMemo, useState, type ChangeEvent } from 'react';
+import { buildSvgBadge, computeCostUsd, estimateTokens, exportMarkdownReport, parseImportedCases, scoreOutput, summarizeModel } from './bench';
 import { DEFAULT_CASES, DEFAULT_MODELS, runDemoBenchmark } from './demoData';
 import type { CaseResult, TestCase } from './types';
 
 export function App() {
   const [cases, setCases] = useState<TestCase[]>(DEFAULT_CASES);
+  const [models, setModels] = useState(DEFAULT_MODELS);
   const [results, setResults] = useState<CaseResult[]>(() => runDemoBenchmark(DEFAULT_MODELS, DEFAULT_CASES));
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState('Sample benchmark loaded (no API key required)');
@@ -12,18 +13,20 @@ export function App() {
   // Optional BYOK (Bring Your Own Key) live OpenAI-compatible runner — runs strictly in browser.
   const [endpoint, setEndpoint] = useState('https://api.openai.com/v1/chat/completions');
   const [modelName, setModelName] = useState('gpt-4o-mini');
+  const [targetSlotId, setTargetSlotId] = useState(DEFAULT_MODELS[0]!.id);
   const [apiKey, setApiKey] = useState('');
   const [newCaseName, setNewCaseName] = useState('');
   const [newCasePrompt, setNewCasePrompt] = useState('');
   const [newCaseExpected, setNewCaseExpected] = useState('');
 
   const summaries = useMemo(
-    () => DEFAULT_MODELS.map((m) => summarizeModel(m, results)),
-    [results],
+    () => models.map((m) => summarizeModel(m, results)),
+    [models, results],
   );
   const maxLatency = Math.max(1, ...summaries.map((s) => s.p95Ms));
 
   function handleRunDemo() {
+    setModels(DEFAULT_MODELS);
     setResults(runDemoBenchmark(DEFAULT_MODELS, cases));
     setStatus('Demo benchmark refreshed');
   }
@@ -34,15 +37,13 @@ export function App() {
       return;
     }
     setRunning(true);
-    setStatus('Running live benchmark…');
+    setStatus(`Running live benchmark on ${modelName}…`);
+    const slotBase = models.find((m) => m.id === targetSlotId) ?? models[0]!;
     const liveModel = {
-      id: 'm-fast',
-      label: `Live: ${modelName}`,
+      ...slotBase,
+      label: `Live: ${modelName.trim()}`,
       provider: 'BYOK',
-      modelName,
-      inputPer1kUsd: 0.00015,
-      outputPer1kUsd: 0.0006,
-      color: '#34d399',
+      modelName: modelName.trim(),
     };
     const nextRows: CaseResult[] = [];
     for (const tc of cases) {
@@ -97,9 +98,46 @@ export function App() {
         });
       }
     }
-    setResults((prev) => [...prev.filter((r) => r.modelId !== 'm-fast'), ...nextRows]);
+    setModels((prev) => prev.map((m) => (m.id === liveModel.id ? liveModel : m)));
+    setResults((prev) => [...prev.filter((r) => r.modelId !== liveModel.id), ...nextRows]);
     setRunning(false);
-    setStatus(`Live run finished for ${modelName}`);
+    setStatus(`Live run finished for ${modelName} in slot "${slotBase.label}"`);
+  }
+
+  function handleImportFile(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const imported = parseImportedCases(String(reader.result ?? ''), file.name);
+        if (imported.length === 0) {
+          setStatus('No valid test cases found in file');
+          return;
+        }
+        setCases(imported);
+        setResults(runDemoBenchmark(models, imported));
+        setStatus(`Imported ${imported.length} cases from ${file.name}`);
+      } catch (err) {
+        setStatus(`Import error: ${err instanceof Error ? err.message : 'invalid file'}`);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  }
+
+  function handleDownloadBadge() {
+    const best = [...summaries].sort((a, b) => b.passRatePct - a.passRatePct || a.p95Ms - b.p95Ms)[0];
+    if (!best) return;
+    const svg = buildSvgBadge('SpecBench', `${best.passRatePct}% pass · ${best.p95Ms}ms`, best.color);
+    const blob = new Blob([svg], { type: 'image/svg+xml' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'specbench-badge.svg';
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatus(`SVG badge downloaded (${best.label})`);
   }
 
   function handleAddCase() {
@@ -135,6 +173,11 @@ export function App() {
           </div>
         </div>
         <div className="actions">
+          <label className="btn" style={{ display: 'inline-flex', alignItems: 'center', cursor: 'pointer' }}>
+            Import JSON/CSV
+            <input type="file" accept=".json,.csv,application/json,text/csv" onChange={handleImportFile} style={{ display: 'none' }} />
+          </label>
+          <button className="btn" onClick={handleDownloadBadge}>Export SVG Badge</button>
           <button className="btn" onClick={handleCopyMarkdown}>Copy Markdown Report</button>
           <button className="btn btn-primary" onClick={handleRunDemo}>Re-run Demo Suite</button>
         </div>
@@ -195,6 +238,18 @@ export function App() {
             <input value={modelName} onChange={(e) => setModelName(e.target.value)} />
           </label>
           <label className="field">
+            Target Slot (compare 3 live models)
+            <select
+              value={targetSlotId}
+              onChange={(e) => setTargetSlotId(e.target.value)}
+              style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border)', background: '#0b0b0e', color: 'var(--text)', fontSize: 13 }}
+            >
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>{m.label}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
             API Key (never stored)
             <input type="password" placeholder="sk-..." value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
           </label>
@@ -244,7 +299,7 @@ export function App() {
             </thead>
             <tbody>
               {results.map((r) => {
-                const m = DEFAULT_MODELS.find((x) => x.id === r.modelId);
+                const m = models.find((x) => x.id === r.modelId);
                 return (
                   <tr key={`${r.modelId}-${r.caseId}`}>
                     <td><strong>{r.caseName}</strong></td>

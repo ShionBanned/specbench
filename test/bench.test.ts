@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeCostUsd, exportMarkdownReport, isValidJsonOutput, percentile, scoreOutput, summarizeModel } from '../src/bench';
+import { buildSvgBadge, computeCostUsd, exportMarkdownReport, isValidJsonOutput, parseImportedCases, percentile, scoreOutput, summarizeModel } from '../src/bench';
 import { DEFAULT_CASES, DEFAULT_MODELS, runDemoBenchmark } from '../src/demoData';
 
 describe('SpecBench scoring engine', () => {
@@ -35,5 +35,26 @@ describe('SpecBench scoring engine', () => {
 
     const md = exportMarkdownReport([summary]);
     expect(md).toContain('| Balanced Tier |');
+  });
+
+  it('parses imported JSON and CSV test case sets', () => {
+    const jsonCases = parseImportedCases(
+      JSON.stringify([{ name: 'Date parse', prompt: 'Extract date', expectedContains: ['2027'], requireJson: true }]),
+      'suite.json',
+    );
+    expect(jsonCases).toHaveLength(1);
+    expect(jsonCases[0]!.expectedContains).toEqual(['2027']);
+
+    const csvCases = parseImportedCases('name,prompt,expected,require_json\nCheck,Return ok,ok|true,false', 'suite.csv');
+    expect(csvCases).toHaveLength(1);
+    expect(csvCases[0]!.requireJson).toBe(false);
+    expect(csvCases[0]!.expectedContains).toEqual(['ok', 'true']);
+  });
+
+  it('generates safe SVG badge markup', () => {
+    const svg = buildSvgBadge('SpecBench', '100% pass', '#10b981');
+    expect(svg).toContain('<svg');
+    expect(svg).toContain('SpecBench');
+    expect(svg).toContain('100% pass');
   });
 });

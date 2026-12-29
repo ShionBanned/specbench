@@ -94,3 +94,63 @@ export function exportMarkdownReport(summaries: ModelSummary[]): string {
   }
   return lines.join('\n');
 }
+
+export function buildSvgBadge(label: string, value: string, color = '#10b981'): string {
+  const safeLabel = label.replace(/[<>&"]/g, '');
+  const safeValue = value.replace(/[<>&"]/g, '');
+  const lw = Math.max(60, safeLabel.length * 7 + 16);
+  const vw = Math.max(54, safeValue.length * 7 + 16);
+  const total = lw + vw;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${total}" height="22" role="img" aria-label="${safeLabel}: ${safeValue}">
+  <rect width="${lw}" height="22" rx="4" fill="#18181b"/>
+  <rect x="${lw}" width="${vw}" height="22" rx="4" fill="${color}"/>
+  <rect x="${lw}" width="6" height="22" fill="${color}"/>
+  <text x="${lw / 2}" y="15" text-anchor="middle" fill="#f4f4f5" font-family="Verdana,sans-serif" font-size="11" font-weight="700">${safeLabel}</text>
+  <text x="${lw + vw / 2}" y="15" text-anchor="middle" fill="#052e16" font-family="Verdana,sans-serif" font-size="11" font-weight="700">${safeValue}</text>
+</svg>`;
+}
+
+/** Parses JSON array or simple CSV (`name,prompt,expected_keywords_pipe_sep,require_json`) into TestCase[]. */
+export function parseImportedCases(raw: string, filename: string): TestCase[] {
+  const text = raw.trim();
+  if (!text) return [];
+  if (filename.toLowerCase().endsWith('.json') || text.startsWith('[')) {
+    const parsed = JSON.parse(text) as unknown;
+    if (!Array.isArray(parsed)) throw new Error('JSON must be an array of test cases');
+    return parsed
+      .map((item, i) => {
+        const o = item as Record<string, unknown>;
+        const prompt = typeof o.prompt === 'string' ? o.prompt.trim() : '';
+        if (!prompt) return null;
+        const expectedRaw = Array.isArray(o.expectedContains)
+          ? o.expectedContains.map((x) => String(x))
+          : typeof o.expected === 'string'
+            ? o.expected.split(/[,|]/).map((s) => s.trim()).filter(Boolean)
+            : [];
+        return {
+          id: typeof o.id === 'string' && o.id ? o.id : `imp-${Date.now()}-${i}`,
+          name: typeof o.name === 'string' && o.name.trim() ? o.name.trim() : `Imported Case ${i + 1}`,
+          prompt,
+          expectedContains: expectedRaw,
+          requireJson: o.requireJson !== false,
+        } satisfies TestCase;
+      })
+      .filter((x): x is TestCase => x !== null);
+  }
+
+  const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length === 0) return [];
+  const startIdx = /name|prompt/i.test(lines[0]!) ? 1 : 0;
+  return lines
+    .slice(startIdx)
+    .map((line, i) => {
+      const parts = line.split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
+      const name = parts[0] || `CSV Case ${i + 1}`;
+      const prompt = parts[1] || '';
+      if (!prompt) return null;
+      const expectedContains = (parts[2] ?? '').split('|').map((s) => s.trim()).filter(Boolean);
+      const requireJson = (parts[3] ?? 'true').toLowerCase() !== 'false';
+      return { id: `csv-${Date.now()}-${i}`, name, prompt, expectedContains, requireJson } satisfies TestCase;
+    })
+    .filter((x): x is TestCase => x !== null);
+}
